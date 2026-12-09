@@ -16,9 +16,11 @@ On 64-bit Windows with the .NET Framework 4.x compiler installed, open PowerShel
 2. Open `TufAmbient.exe` and click **Try for 1 minute** or **Start sync**. A compatible keyboard must expose a supported RGB endpoint through the ASUS driver.
 3. Click **Stop** or close the window to end capture. Reapply your usual lighting effect and restore your earlier lighting settings. To uninstall, delete the executable.
 
+You can change **Transition speed** while syncing. For a sustained scene change, **Slow** covers about 90% of the fade in 2.4 seconds, **Normal** (the default) in 1.2 seconds, and **Fast** in 0.4 seconds. The keyboard updates when any smoothed RGB channel moves at least three levels (out of 255) from the last color sent. This suppresses small fluctuations while letting gradual shifts accumulate.
+
 ## Test
 
-The built-in check covers color averaging, fading, and driver packet formatting. It runs without accessing the screen or keyboard. A successful check returns zero.
+The built-in check covers color averaging, all three transition speeds at different sampling intervals, suppression of small fluctuations, gradual color shifts, and driver packet formatting. It runs without accessing the screen or keyboard. A successful check returns zero.
 
 ```powershell
 (Start-Process .\TufAmbient.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode

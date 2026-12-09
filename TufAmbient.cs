@@ -29,7 +29,13 @@ class TufAmbient : Form
     readonly Button stop = new Button { Text = "Stop", Enabled = false, AutoSize = true };
     readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
     bool timed;
-    int lastColor;
+    Color lastSent;
+    double red, green, blue;
+    double previousSampleTime;
+    readonly ComboBox speed = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+        AccessibleName = "Transition speed" };
+    // Seconds to cover 90% of a sustained color change, in menu order.
+    static readonly double[] fadeSeconds = { 2.4, 1.2, 0.4 };
 
     TufAmbient()
     {
@@ -37,8 +43,12 @@ class TufAmbient : Form
         AutoScaleMode = AutoScaleMode.Font;
         ClientSize = new Size(465, 170);
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12) };
-        panel.Controls.AddRange(new Control[] { trial, start, stop, status });
+        speed.Items.AddRange(new object[] { "Slow", "Normal", "Fast" });
+        speed.SelectedIndex = 1;
+        panel.Controls.AddRange(new Control[] { trial, start, stop,
+            new Label { Text = "Transition speed", AutoSize = true }, speed, status });
         panel.SetFlowBreak(stop, true);
+        panel.SetFlowBreak(speed, true);
         Controls.Add(panel);
         status.Text = "Sync the keyboard to your primary screen. Close this window to quit.";
         trial.Click += delegate { BeginSync(true); };
@@ -83,7 +93,7 @@ class TufAmbient : Form
         if (endpoint == 0) { EndSync("This driver did not report a supported TUF RGB keyboard."); return; }
         timed = oneMinute;
         clock.Restart();
-        lastColor = -1;
+        lastSent = Color.Empty;
         trial.Enabled = start.Enabled = false;
         stop.Enabled = true;
         status.Text = oneMinute ? "One-minute trial running." : "Syncing your primary screen.";
@@ -111,17 +121,21 @@ class TufAmbient : Form
         return Color.FromArgb(r / count, g / count, b / count);
     }
 
-    static int FadeChannel(int current, int target)
+    Color NextColor(Color target, double now)
     {
-        int difference = target - current;
-        // Round toward the target so even the last few levels finish fading.
-        return current + Math.Sign(difference) * ((Math.Abs(difference) + 7) / 8);
+        double fraction = lastSent.IsEmpty ? 1 :
+            1 - Math.Pow(0.1, (now - previousSampleTime) / fadeSeconds[speed.SelectedIndex]);
+        previousSampleTime = now;
+        red += (target.R - red) * fraction;
+        green += (target.G - green) * fraction;
+        blue += (target.B - blue) * fraction;
+        return Color.FromArgb((int)Math.Round(red), (int)Math.Round(green), (int)Math.Round(blue));
     }
 
-    static Color Fade(Color current, Color target)
+    static bool ShouldSend(Color last, Color next)
     {
-        return Color.FromArgb(FadeChannel(current.R, target.R), FadeChannel(current.G, target.G),
-            FadeChannel(current.B, target.B));
+        return last.IsEmpty || Math.Abs(next.R - last.R) >= 3 ||
+            Math.Abs(next.G - last.G) >= 3 || Math.Abs(next.B - last.B) >= 3;
     }
 
     void TickSync()
@@ -148,13 +162,11 @@ class TufAmbient : Form
                 }
             }
             finally { ReleaseDC(IntPtr.Zero, screen); }
-            Color c = Average(sample);
-            if (lastColor >= 0) c = Fade(Color.FromArgb(lastColor), c);
-            int rgb = c.ToArgb() & 0xFFFFFF;
-            if (rgb == lastColor) return;
+            Color c = NextColor(Average(sample), clock.Elapsed.TotalSeconds);
+            if (!ShouldSend(lastSent, c)) return;
             if (Call(0x53564544, endpoint, new byte[] { 0xB3, 0, c.R, c.G, c.B, 0xE1 }) != 1)
                 throw new IOException("The keyboard driver rejected the temporary lighting update.");
-            lastColor = rgb;
+            lastSent = c;
         }
         catch (Exception ex) { EndSync(ex.Message); }
     }
@@ -165,11 +177,39 @@ class TufAmbient : Form
         if (args.Length == 1 && args[0] == "--self-test")
         {
             byte[] p = Packet(0x53564544, 0x00100056, new byte[] { 0xB3, 0, 1, 2, 3, 0xE1 });
-            Color transition = Fade(Color.Red, Color.Blue);
-            if (transition.R != 223 || transition.G != 0 || transition.B != 32) return 1;
-            if (FadeChannel(100, 104) != 101 || FadeChannel(100, 96) != 99) return 1;
-            for (int tick = 0; tick < 60; tick++) transition = Fade(transition, Color.Blue);
-            if (transition.ToArgb() != Color.Blue.ToArgb()) return 1;
+            using (var app = new TufAmbient())
+            {
+                if (app.speed.SelectedItem.ToString() != "Normal") return 1;
+                for (int preset = 0; preset < fadeSeconds.Length; preset++)
+                {
+                    app.speed.SelectedIndex = preset;
+                    foreach (int steps in new int[] { 1, 17 })
+                    {
+                        app.lastSent = Color.Empty;
+                        Color initial = app.NextColor(Color.Red, 0);
+                        if (initial.ToArgb() != Color.Red.ToArgb()) return 1;
+                        app.lastSent = initial;
+                        Color result = Color.Empty;
+                        for (int i = 1; i <= steps; i++)
+                            result = app.NextColor(Color.Blue, fadeSeconds[preset] * i / steps);
+                        if (Math.Abs(result.R - 25.5) > 1 || result.G != 0 ||
+                            Math.Abs(result.B - 229.5) > 1) return 1;
+                    }
+                }
+                app.lastSent = Color.Empty;
+                Color first = app.NextColor(Color.Black, 0);
+                if (!ShouldSend(app.lastSent, first)) return 1;
+                app.lastSent = first;
+                for (int i = 1; i <= 30; i++)
+                    if (ShouldSend(app.lastSent, app.NextColor(Color.FromArgb(0, i % 3, 0), i))) return 1;
+                for (int i = 1; i <= 10; i++)
+                {
+                    Color next = app.NextColor(Color.FromArgb(0, i, 0), 30 + i);
+                    if (ShouldSend(app.lastSent, next)) app.lastSent = next;
+                }
+                Color final = app.lastSent;
+                if (final.G < 8) return 1;
+            }
             using (var pixels = new Bitmap(2, 1))
             {
                 pixels.SetPixel(0, 0, Color.Red); pixels.SetPixel(1, 0, Color.Blue);
